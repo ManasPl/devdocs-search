@@ -1,0 +1,36 @@
+User-agent: *
+Content-Signal: search=yes, ai-input=yes, ai-train=yes
+Allow: /
+Disallow: /docs/staging/
+Disallow: */?s=
+Disallow: /studio/
+Disallow: /maintenance/
+Disallow: /thank-you/
+Disallow: /preview/
+Disallow: /404/
+Disallow: /404.html
+Disallow: /template/*
+Disallow: /resources/*.pdf
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: ChatGPT-User
+Allow: /
+
+User-agent: Claude-Web
+Allow: /
+
+User-agent: Amazonbot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: CCBot
+Allow: /
+
+Sitemap: https://redis.io/sitemap.xml
