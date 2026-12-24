@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DevDocs Search</title>
+<style>
+  :root { --ink:#1d2433; --muted:#667085; --line:#e4e7ec; --link:#1f5fd1; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
+  header { padding: 28px 32px 18px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  form { display: flex; gap: 8px; max-width: 780px; }
+  input[type=search] { flex: 1; font: inherit; padding: 9px 12px; border: 1px solid #c9ced6; border-radius: 8px; }
+  select, button { font: inherit; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: #fff; }
+  button { background: var(--ink); color: #fff; border-color: var(--ink); cursor: pointer; }
+  .meta { color: var(--muted); font-size: 13px; margin-top: 10px; }
+  main { padding: 8px 32px 60px; max-width: 860px; }
+  .hit { padding: 16px 0; border-bottom: 1px solid var(--line); }
+  .hit a { color: var(--link); font-size: 17px; text-decoration: none; }
+  .hit a:hover { text-decoration: underline; }
+  .url { color: #12733d; font-size: 13px; word-break: break-all; }
+  .snip { margin-top: 4px; color: #344054; }
+  mark { background: #fff1b8; color: inherit; padding: 0 1px; border-radius: 2px; }
+  .tag { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 9px; background: #eef2f6; color: var(--muted); margin-left: 6px; vertical-align: 2px; }
+  .examples a { color: var(--link); margin-right: 12px; cursor: pointer; }
+</style>
+</head>
+<body>
+<header>
+  <h1>DevDocs Search</h1>
+  <form id="f">
+    <input type="search" id="q" placeholder="Search Python, PostgreSQL, Redis and FastAPI docs" autofocus aria-label="Search">
+    <select id="site" aria-label="Site"><option value="">All docs</option><option>python</option><option>postgresql</option><option>redis</option><option>fastapi</option></select>
+    <button>Search</button>
+  </form>
+  <div class="meta" id="meta"></div>
+  <div class="meta examples">Try: <a>skip locked</a><a>asyncio gather timeout</a><a>stream consumer group</a><a>dependency injection</a><a>create index concurrently</a></div>
+</header>
+<main id="results"></main>
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+async function run() {
+  const q = $("q").value.trim();
+  if (!q) return;
+  const params = new URLSearchParams({ q, limit: 10 });
+  if ($("site").value) params.set("site", $("site").value);
+  history.replaceState(null, "", "?" + params);
+  const res = await fetch("/api/search?" + params);
+  const data = await res.json();
+  $("meta").textContent = res.ok ? `${data.results.length} results in ${data.took_ms} ms` : (data.detail || "error");
+  const out = $("results");
+  out.replaceChildren();
+  for (const h of (data.results || [])) {
+    const div = document.createElement("div"); div.className = "hit";
+    const a = document.createElement("a"); a.href = h.url; a.textContent = h.title || h.url;
+    const tag = document.createElement("span"); tag.className = "tag"; tag.textContent = `${h.site} · ${h.score.toFixed(2)}`;
+    const url = document.createElement("div"); url.className = "url"; url.textContent = h.url;
+    const snip = document.createElement("div"); snip.className = "snip";
+    snip.innerHTML = h.snippet_html;  // built server-side: text escaped, then <mark> added
+    div.append(a, tag, url, snip);
+    out.append(div);
+  }
+}
+$("f").onsubmit = e => { e.preventDefault(); run(); };
+for (const a of document.querySelectorAll(".examples a")) a.onclick = () => { $("q").value = a.textContent; run(); };
+const init = new URLSearchParams(location.search);
+if (init.get("q")) { $("q").value = init.get("q"); $("site").value = init.get("site") || ""; run(); }
+</script>
+</body>
+</html>

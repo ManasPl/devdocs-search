@@ -87,12 +87,14 @@ Different URLs can still serve the same text.
 
 **Near duplicates** are pages that differ only slightly, such as a footer date or one changed sentence. A normal hash is useless here, because one changed letter gives a completely different hash. **SimHash** gives *similar* documents *similar* fingerprints:
 
-1. Split the text into overlapping 3-word "shingles".
+1. Split the text into overlapping 3-word "shingles", and keep each distinct shingle once.
 2. Hash each shingle to 64 bits.
 3. For each of the 64 bit positions, add +1 if the shingle's bit is 1 and −1 if it's 0, summing over all shingles.
 4. The fingerprint's bit is 1 where the sum is positive.
 
-Two documents are near-duplicates if their fingerprints differ in at most 3 bits. That count is the **Hamming distance**.
+Two documents whose fingerprints differ in at most 3 bits are **candidates**. That count is the **Hamming distance**.
+
+**Confirming a candidate.** SimHash is an estimate, so a candidate is checked before anything is thrown away. The engine compares the real sets of shingles with **Jaccard similarity**: shared shingles divided by all shingles. A page is a near-duplicate only if at least 90% of its shingles are shared. Dropping a real page loses it from search, which is worse than keeping one extra copy. Section 11 shows the false match that made this step necessary.
 
 **Finding them fast.** Comparing every page with every other is quadratic. The trick is the **pigeonhole principle**: split the 64 bits into 4 blocks of 16. If two fingerprints differ in at most 3 bits, at least one block must be identical. So index each block, and only compare pages that share a block.
 
@@ -145,7 +147,17 @@ score   = IDF(t) × tf × (k1 + 1) / (tf + k1 × (1 − b + b × len(d) / avg_le
 - `k1 = 1.2` makes repeated words help less and less: the 10th "skip" adds far less than the 2nd.
 - `b = 0.75` sets how much long documents are scaled down.
 
-The document's score is the sum over the query terms. Title matches are scored separately and weighted ×3, because a page titled "SELECT" is a better answer to "select" than one that mentions it once.
+The document's score is the sum over the query terms.
+
+**Title and body together: BM25F.** A page titled "SELECT" is a better answer to "select" than one that mentions it once, so title matches count ×3. The question is *where* that weight goes. The obvious way is to score the title and body as two separate BM25 sums and add them. That turned out to be wrong (section 11). A very short title gets a huge length bonus, so one title word can outscore a page that matches every query word. **BM25F** (Robertson, Zaragoza and Taylor, 2004) merges the fields *before* saturating:
+
+```
+w(t, d) = 3 × tf_title / (1 − b + b × title_len / avg_title_len)
+        + 1 × tf_body  / (1 − b + b × body_len  / avg_body_len)
+score   = Σ over t of  IDF(t) × w × (k1 + 1) / (w + k1)
+```
+
+Since `w × (k1 + 1) / (w + k1)` can never exceed `k1 + 1`, each query term contributes at most `IDF × 2.2`. A page has to match *more of the query* to score higher, not just match one word loudly. `n(t)` counts documents containing *t* in any field.
 
 ---
 
@@ -159,7 +171,7 @@ A result shows a short piece of the page with the query words highlighted. The e
 
 - **Crawl rate:** pages per minute. This is limited mainly by politeness (1 per second per host), not by the code.
 - **Index size:** documents, distinct terms and postings.
-- **Query latency:** p50 and p99 over a fixed set of queries.
+- **Query latency:** p50 and p95 over a fixed set of queries. (With 24 queries, p99 would just be the single slowest one.)
 - **Quality.** For a fixed list of queries, the page a developer would want is written down by hand. Then:
   - **Hit@3:** how often that page is in the top 3.
   - **MRR** (mean reciprocal rank): 1 if it's first, ½ if second, ⅓ if third, and so on, averaged.
@@ -168,7 +180,25 @@ A result shows a short piece of the page with the query words highlighted. The e
 
 ---
 
-## 11. Glossary
+## 11. What the real crawl taught
+
+The tests passed before the first real crawl. The crawl and the measurements still found these problems, and each one now has a test:
+
+1. **Sites don't follow one layout.** PostgreSQL page headings are `<h2>`, not `<h1>`. Some PostgreSQL pages have no heading at all, so the title falls back to `<title>` with the "PostgreSQL: Documentation: 19:" prefix removed. The Redis docs home page has no `section.prose`, so each site has a *list* of content selectors, tried in order. Look at real pages before writing selectors.
+2. **Index pages match everything.** Python's `genindex` and PostgreSQL's `bookindex.html` list every keyword, so they came top for keyword queries without answering anything. They're excluded from the crawl. Changing the scope also removes pages already stored (`Crawler.prune`).
+3. **Don't guess a list the site can tell you.** I first excluded FastAPI translations with a guessed language list. It missed Hindi, and 133 `/hi/` pages were crawled. The list now holds exactly the languages the site's own language switcher links to.
+4. **SimHash weighted by repeats gave a false match.** FastAPI's `APIRouter` and `FastAPI` reference pages share huge, repeated parameter tables but only 38% of their 3-word shingles. With shingles weighted by repeat count, their fingerprints were 1 bit apart, and a real page was dropped as a "near-duplicate". Two fixes:
+   - Count each distinct shingle once. The pair is now 28 bits apart.
+   - Confirm every SimHash candidate with the real shingle overlap: at least 90% shared (section 5).
+
+   The trade-off: real mirror pages sharing 94% of their text can sit 4–6 bits apart, beyond the 3-bit candidate limit, so a few near-copies may be kept. Keeping an extra copy is cheaper than losing a page.
+5. **The evaluation found the ranking bug.** With title and body scored separately and summed, "stream consumer group" returned "ALTER GROUP" and "DROP GROUP" first: one-word titles matching one query word. XREADGROUP, which matches all three words, came 11th. Switching to BM25F (section 8) raised Hit@3 from 79% to 96% and MRR from 0.73 to 0.86 on the same index and queries. The queries and their expected pages were written before any results were seen. But I did change the ranking after seeing these results, so the real test of BM25F is new queries, not these 24.
+6. **Check the cause of a miss before changing the ranking.** Early on, most misses came from pages that hadn't been crawled yet. The one miss left ("redis pipelining") is a page beyond the Redis 800-page cap. It's a coverage miss, and no ranking change would fix it.
+7. **Snippets need a sliding window.** Rescoring every window from scratch is O(words × window). Redis's streams page is 200,000 characters. Updating counts as the window slides makes it one pass: 29 ms for a 65,000-word page.
+
+---
+
+## 12. Glossary
 
 | Term | Meaning |
 | --- | --- |
@@ -178,16 +208,18 @@ A result shows a short piece of the page with the query words highlighted. The e
 | Canonical URL | The address a page declares as its real one |
 | Shingle | A run of consecutive words, used for similarity |
 | SimHash | A fingerprint where similar texts get similar bits |
+| Jaccard similarity | Shared items ÷ all items of two sets; used to confirm near-duplicates |
 | Hamming distance | The number of bits that differ between two fingerprints |
 | Inverted index | Term → list of documents containing it |
 | Posting | One (document, frequency) entry in that list |
 | TF / IDF | How often a term is in a document / how rare it is overall |
 | BM25 | The standard ranking formula combining TF, IDF and length |
+| BM25F | BM25 for documents with fields: merge weighted fields, then saturate once |
 | MRR | Mean reciprocal rank: 1/position of the right answer, averaged |
 
 ---
 
-## 12. Interview questions to practise
+## 13. Interview questions to practise
 
 1. How does robots.txt decide between an Allow and a Disallow that both match a URL?
 2. What should a crawler do if robots.txt returns 503? Why?
@@ -197,3 +229,6 @@ A result shows a short piece of the page with the query words highlighted. The e
 6. What's an inverted index, and why is it fast?
 7. Walk through BM25. What do k1 and b control?
 8. How would you measure whether a ranking change made search better?
+9. Why can adding separate BM25 scores for title and body rank the wrong page first? What does BM25F do instead?
+10. SimHash says two pages are 1 bit apart. Are they duplicates? How would you check?
+11. A query's expected page isn't in the results. What do you check before changing the ranking?
